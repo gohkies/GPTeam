@@ -1,20 +1,22 @@
 import asyncio
 import os
-from collections import deque
-from datetime import datetime
-from enum import Enum
+import traceback
 from typing import Optional
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
-from src.event.base import EventsManager
 from src.utils.database.base import Tables
 from src.utils.database.client import get_database
 
 from ..agent.base import Agent
 from ..location.base import Location
+from ..utils.models import ModelCallLimitReached
 from .context import WorldContext, WorldData
+
+# An agent that fails this many turns in a row stops the world, so that a bad key
+# or an outage doesn't go on spending money
+MAX_FAILURES_IN_A_ROW = 3
 
 
 class World(BaseModel):
@@ -23,27 +25,19 @@ class World(BaseModel):
     locations: list[Location]
     agents: list[Agent]
     context: WorldContext
-    agent_queue: asyncio.Queue[Agent]
 
-    class Config:
-        arbitrary_types_allowed = True
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
     def __init__(
         self,
         name: str,
         context: WorldContext,
-        locations=list[Location],
-        agents=list[Agent],
+        locations: list[Location],
+        agents: list[Agent],
         id: Optional[UUID] = None,
     ):
         if id is None:
             id = uuid4()
-
-        queue = asyncio.Queue()
-
-        # Add all agents to the queue
-        for agent in agents:
-            queue.put_nowait(agent)
 
         super().__init__(
             id=id,
@@ -51,7 +45,6 @@ class World(BaseModel):
             locations=locations,
             agents=agents,
             context=context,
-            agent_queue=queue,
         )
 
     @classmethod
@@ -86,19 +79,19 @@ class World(BaseModel):
 
         return await World.from_id(worlds[0]["id"])
 
-    async def run_step(self):
-        # Run agents asynchronously
-        tasks = [agent.run_for_one_step() for agent in self.agents]
-        await asyncio.gather(*tasks)
-
-    async def run_next_agent(self):
-        agent = await self.agent_queue.get()
-        await agent.run_for_one_step()
-        self.agent_queue.put_nowait(agent)
-
-    async def run_agent_loop(self):
+    async def run_agent_loop(self, agent: Agent):
+        failures = 0
         while True:
-            await self.run_next_agent()
+            try:
+                await agent.run_for_one_step()
+                failures = 0
+            except ModelCallLimitReached:
+                raise
+            except Exception:
+                failures += 1
+                print(f"{agent.full_name}'s turn failed:\n{traceback.format_exc()}")
+                if failures >= MAX_FAILURES_IN_A_ROW:
+                    raise
 
     async def run(self):
         # Delete previous agents
@@ -108,6 +101,9 @@ class World(BaseModel):
         for agent in os.listdir(agents_folder):
             os.remove(os.path.join(agents_folder, agent))
 
-        concurrency = min(os.cpu_count(), len(self.agents))
-        tasks = [self.run_agent_loop() for _ in range(concurrency)]
-        await asyncio.gather(*tasks)
+        try:
+            async with asyncio.TaskGroup() as group:
+                for agent in self.agents:
+                    group.create_task(self.run_agent_loop(agent))
+        except* ModelCallLimitReached as limit:
+            print(limit.exceptions[0])

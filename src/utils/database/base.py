@@ -1,10 +1,7 @@
 """Base class for database providers."""
 import abc
-import datetime
 from enum import Enum
 from typing import Any
-
-from numpy import ndarray
 
 from src.utils.singleton import AbstractSingleton
 
@@ -46,7 +43,7 @@ class DatabaseProviderSingleton(AbstractSingleton):
         pass
 
     @abc.abstractmethod
-    async def get_memories_since(self, timestamp: datetime, agent_id: str) -> list[dict[str, Any]]:
+    async def get_memories_since(self, timestamp: str, agent_id: str) -> list[dict[str, Any]]:
         """get all memories since timestamp"""
         pass
 
@@ -86,7 +83,7 @@ class DatabaseProviderSingleton(AbstractSingleton):
         pass
 
     @abc.abstractmethod
-    async def search_document_embeddings(self, embedding_text: str, limit: int = 10) -> None:
+    async def search_document_embeddings(self, embedding_text: str, limit: int = 10) -> list[dict[str, Any]]:
         """search for rows with embeddings"""
         pass
 

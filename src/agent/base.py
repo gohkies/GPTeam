@@ -1,53 +1,40 @@
 import asyncio
-import json
 import os
 import random
-from ctypes import Union
-from datetime import datetime, timedelta
-from typing import Literal, Optional, Type, cast
-from uu import Error
+from datetime import datetime
+from typing import Optional
 from uuid import UUID, uuid4
 
 import pytz
-from colorama import Fore
-from langchain.output_parsers import OutputFixingParser, PydanticOutputParser
-from langchain.schema import AIMessage, HumanMessage
 from pydantic import BaseModel
 
 from src.utils.database.base import Tables
 from src.utils.database.client import get_database
-from src.utils.discord import announce_bot_move
 from src.utils.logging import agent_logger
 
-from ..event.base import Event, EventsManager, EventType, MessageEventSubtype
+from ..event.base import Event, EventType, MessageEventSubtype
 from ..location.base import Location
-from ..memory.base import MemoryType, RelatedMemory, SingleMemory, get_relevant_memories
+from ..memory.base import MemoryType, SingleMemory, get_relevant_memories
 from ..tools.base import CustomTool, get_tools
-from ..tools.context import ToolContext
 from ..tools.name import ToolName
 from ..utils.colors import LogColor
 from ..utils.embeddings import get_embedding
 from ..utils.formatting import print_to_console
-from ..utils.model_name import ChatModelName
 from ..utils.models import ChatModel
 from ..utils.parameters import (
-    DEFAULT_SMART_MODEL,
+    DEFAULT_FAST_MODEL,
     DEFAULT_WORLD_ID,
     DISCORD_ENABLED,
     PLAN_LENGTH,
+    REFLECTION_IMPORTANCE_THRESHOLD,
     REFLECTION_MEMORY_COUNT,
 )
 from ..utils.prompt import Prompter, PromptString
 from ..world.context import WorldContext
 from .executor import PlanExecutor, PlanExecutorResponse
 from .importance import ImportanceRatingResponse
-from .message import (
-    AgentMessage,
-    LLMMessageResponse,
-    get_conversation_history,
-    get_latest_messages,
-)
-from .plans import LLMPlanResponse, LLMSinglePlan, PlanStatus, SinglePlan
+from .message import AgentMessage, get_conversation_history
+from .plans import LLMPlanResponse, PlanStatus, SinglePlan
 from .react import LLMReactionResponse, Reaction
 from .reflection import ReflectionQuestions, ReflectionResponse
 
@@ -67,15 +54,11 @@ class Agent(BaseModel):
     authorized_tools: list[ToolName]
     world_id: UUID
     notes: list[str] = []
-    plan_executor: PlanExecutor = None
     context: WorldContext
     location: Location
-    discord_bot_token: str = None
-    react_response: LLMReactionResponse = None
+    discord_bot_token: Optional[str] = None
+    react_response: Optional[LLMReactionResponse] = None
     recent_activity: str = ""
-
-    class Config:
-        allow_underscore_names = True
 
     def __init__(
         self,
@@ -122,9 +105,6 @@ class Agent(BaseModel):
             discord_bot_token=discord_bot_token,
             recent_activity=recent_activity,
         )
-
-        print("\n\nAGENT INITIALIZED --------------------------\n")
-        print(self)
 
     def __str__(self) -> str:
         private_bio = (
@@ -219,85 +199,12 @@ class Agent(BaseModel):
             world_id=agent_dict["world_id"],
             location=agent_location,
             context=context,
+            authorized_tools=[
+                ToolName(name) for name in agent_dict["authorized_tools"] or []
+            ],
             memories=[SingleMemory(**memory) for memory in memories_data],
             plans=plans,
             discord_bot_token=agent_dict["discord_bot_token"],
-        )
-
-    @classmethod
-    async def from_id(cls, id: UUID, context: WorldContext):
-        database = await get_database()
-        agents_data = await database.get_by_id(Tables.Agents, str(id))
-        if len(agents_data) == 0:
-            raise ValueError("No agent with that id")
-        agent = agents_data[1][0]
-        # get all the plans in db that are in the agent's plan list
-        plans_data = await database.get_by_ids(Tables.Plans, agent["ordered_plan_ids"])
-        ordered_plans_data = sorted(
-            plans_data, key=lambda plan: agent["ordered_plan_ids"].index(plan["id"])
-        )
-
-        locations_data = await database.get_by_field(
-            Tables.Locations, "world_id", agent["world_id"]
-        )
-
-        location = [
-            location
-            for location in locations_data
-            if str(location["id"]) == agent["location_id"]
-        ][0]
-
-        available_tools = list(
-            map(lambda name: ToolName(name), location.get("available_tools"))
-        )
-
-        print("available tools", available_tools)
-
-        locations = {
-            str(location["id"]): Location(
-                id=location["id"],
-                name=location["name"],
-                description=location["description"],
-                channel_id=location["channel_id"],
-                available_tools=available_tools,
-                world_id=location["world_id"],
-                allowed_agent_ids=list(
-                    map(lambda id: UUID(id), location.get("allowed_agent_ids"))
-                ),
-            )
-            for location in locations_data
-        }
-
-        memories_data = await database.get_by_field(Tables.Memory, "agent_id", str(id))
-
-        plans = [
-            SinglePlan(
-                **{key: value for key, value in plan.items() if key != "location_id"},
-                location=locations[plan["location_id"]],
-            )
-            for plan in ordered_plans_data
-        ]
-
-        location = locations[agent["location_id"]]
-
-        authorized_tools = list(
-            map(lambda name: ToolName(name), agent.get("authorized_tools"))
-        )
-
-        return Agent(
-            id=id,
-            full_name=agent.get("full_name"),
-            private_bio=agent.get("private_bio"),
-            public_bio=agent.get("public_bio"),
-            directives=agent.get("directives"),
-            last_checked_events=agent.get("last_checked_events"),
-            authorized_tools=authorized_tools,
-            memories=[SingleMemory(**memory) for memory in memories_data[1]],
-            plans=plans,
-            world_id=agent.get("world_id"),
-            location=location,
-            context=context,
-            discord_bot_token=agent.get("discord_bot_token"),
         )
 
     @property
@@ -307,7 +214,7 @@ class Agent(BaseModel):
     async def _add_memory(
         self,
         description: str,
-        created_at: datetime = datetime.now(),
+        created_at: Optional[datetime] = None,
         type: MemoryType = MemoryType.OBSERVATION,
         related_memory_ids: list[UUID] = [],
         log: bool = True,
@@ -356,10 +263,10 @@ class Agent(BaseModel):
             if (p.id == new_plan.id or p.description == new_plan.description)
         ][0]
         self.plans = [
-            plan if plan.id is not old_plan.id else new_plan for plan in self.plans
+            plan if plan.id != old_plan.id else new_plan for plan in self.plans
         ]
 
-    async def _get_memories_since(self, date: datetime):
+    async def _get_memories_since(self, date: str):
         data = await (await get_database()).get_memories_since(date, str(self.id))
         memories = [SingleMemory(**memory) for memory in data]
         return memories
@@ -367,12 +274,14 @@ class Agent(BaseModel):
     async def _should_reflect(self) -> bool:
         """Check if the agent should reflect on their memories.
         Returns True if the cumulative importance score of memories
-        since the last reflection is over 100
+        since the last reflection is over the threshold
         """
         data = await (await get_database()).get_should_reflect(str(self.id))
 
         last_reflection_time = (
-            data[0]["created_at"] if len(data) > 0 else datetime(1970, 1, 1)
+            data[0]["created_at"]
+            if len(data) > 0
+            else datetime.fromtimestamp(0, tz=pytz.utc).isoformat()
         )
 
         memories_since_last_reflection = await self._get_memories_since(
@@ -383,7 +292,7 @@ class Agent(BaseModel):
             [memory.importance for memory in memories_since_last_reflection]
         )
 
-        return cumulative_importance > 500
+        return cumulative_importance > REFLECTION_IMPORTANCE_THRESHOLD
 
     def _db_dict(self):
         return {
@@ -392,6 +301,7 @@ class Agent(BaseModel):
             "private_bio": self.private_bio,
             "public_bio": self.public_bio,
             "directives": self.directives,
+            "authorized_tools": [tool.value for tool in self.authorized_tools],
             "last_checked_events": self.last_checked_events.isoformat(),
             "ordered_plan_ids": [str(plan.id) for plan in self.plans],
             "world_id": self.world_id,
@@ -417,69 +327,37 @@ class Agent(BaseModel):
             },
         )
 
-        low_temp_llm = ChatModel(DEFAULT_SMART_MODEL, temperature=0)
-
-        response = await low_temp_llm.get_chat_completion(
-            summary_prompter.prompt,
-            loading_text="🤔 Summarizing recent activity...",
-        )
+        response = await ChatModel(DEFAULT_FAST_MODEL).complete(summary_prompter.prompt)
 
         self.recent_activity = response
+        self.last_summarized_activity = datetime.now(pytz.utc)
 
         return response
 
     def _log(self, title: str, description: str = ""):
-        agent_logger.info(f"[{self.full_name}] [{self.color}] [{title}] {description}")
+        # The web page reads the log a line at a time
+        one_line = " ".join(str(description).split())
+        agent_logger.info(f"[{self.full_name}] [{self.color}] [{title}] {one_line}")
         print_to_console(f"[{self.full_name}] {title}", self.color, description)
 
     async def _calculate_importance(self, memory_description: str) -> int:
-        # Set up a complex chat model
-        complex_llm = ChatModel(DEFAULT_SMART_MODEL, temperature=0)
-
-        importance_parser = OutputFixingParser.from_llm(
-            parser=PydanticOutputParser(pydantic_object=ImportanceRatingResponse),
-            llm=complex_llm.defaultModel,
-        )
-
-        # make importance prompter
         importance_prompter = Prompter(
             PromptString.IMPORTANCE,
             {
                 "full_name": self.full_name,
                 "private_bio": self.private_bio,
                 "memory_description": memory_description,
-                "format_instructions": importance_parser.get_format_instructions(),
             },
         )
 
-        response = await complex_llm.get_chat_completion(
-            importance_prompter.prompt,
-            loading_text="🤔 Calculating memory importance...",
+        response = await ChatModel(DEFAULT_FAST_MODEL).parse(
+            importance_prompter.prompt, ImportanceRatingResponse
         )
 
-        parsed_response: ImportanceRatingResponse = importance_parser.parse(response)
-
-        rating = parsed_response.rating
-
-        return rating
+        return response.clamped
 
     def _get_current_tools(self) -> list[CustomTool]:
-        location_tools = self.location.available_tools
-
-        all_tools = get_tools(
-            location_tools,
-            context=self.context,
-            agent_id=self.id,
-            include_worldwide=True,
-        )
-
-        authorized_tools = [
-            tool
-            for tool in all_tools
-            if (tool.name in self.authorized_tools or not tool.requires_authorization)
-        ]
-
-        return authorized_tools
+        return get_tools(self.context, self.id, self.authorized_tools)
 
     async def _move_to_location(
         self,
@@ -514,9 +392,11 @@ class Agent(BaseModel):
         self.context.update_agent(self._db_dict())
 
         # update agent in db
-        await self._update_agent_row(),
+        await self._update_agent_row()
 
         if DISCORD_ENABLED:
+            from src.utils.discord import announce_bot_move
+
             await announce_bot_move(
                 self.full_name, old_location.channel_id, location.channel_id
             )
@@ -534,14 +414,7 @@ class Agent(BaseModel):
 
         self._log("Reflection", "Beginning reflection... 🤔")
 
-        # Set up a complex chat model
-        chat_llm = ChatModel(DEFAULT_SMART_MODEL, temperature=0)
-
-        # Set up the parser
-        question_parser = OutputFixingParser.from_llm(
-            parser=PydanticOutputParser(pydantic_object=ReflectionQuestions),
-            llm=chat_llm.defaultModel,
-        )
+        chat_llm = ChatModel()
 
         # Create questions Prompter
         questions_prompter = Prompter(
@@ -550,21 +423,16 @@ class Agent(BaseModel):
                 "memory_descriptions": str(
                     [memory.verbose_description for memory in recent_memories]
                 ),
-                "format_instructions": question_parser.get_format_instructions(),
             },
         )
 
         # Get the reflection questions
-        response = await chat_llm.get_chat_completion(
-            questions_prompter.prompt,
-            loading_text="🤔 Thinking about what to reflect on...",
+        questions_response = await chat_llm.parse(
+            questions_prompter.prompt, ReflectionQuestions
         )
 
-        # Parse the response into an object
-        parsed_questions_response: ReflectionQuestions = question_parser.parse(response)
-
         # For each question in the parsed questions...
-        for question in parsed_questions_response.questions:
+        for question in questions_response.questions[:3]:
             # Get the related memories
             related_memories = await get_relevant_memories(question, self.memories, 20)
 
@@ -574,12 +442,6 @@ class Agent(BaseModel):
                 for index, related_memory in enumerate(related_memories, start=1)
             ]
 
-            # Make the reflection parser
-            reflection_parser = OutputFixingParser.from_llm(
-                parser=PydanticOutputParser(pydantic_object=ReflectionResponse),
-                llm=chat_llm.defaultModel,
-            )
-
             self._log("Reflecting on Question", f"{question}")
 
             # Make the reflection prompter
@@ -588,27 +450,21 @@ class Agent(BaseModel):
                 {
                     "full_name": self.full_name,
                     "memory_strings": str(memory_strings),
-                    "format_instructions": reflection_parser.get_format_instructions(),
                 },
             )
 
             # Get the reflection insights
-            response = await chat_llm.get_chat_completion(
-                reflection_prompter.prompt,
-                loading_text="🤔 Reflecting",
-            )
-
-            # Parse the response into an object
-            parsed_insights_response: ReflectionResponse = reflection_parser.parse(
-                response
+            insights_response = await chat_llm.parse(
+                reflection_prompter.prompt, ReflectionResponse
             )
 
             # For each insight in the parsed insights...
-            for reflection_insight in parsed_insights_response.insights:
+            for reflection_insight in insights_response.insights:
                 # Get the related memory ids
                 related_memory_ids = [
                     related_memories[index - 1].id
                     for index in reflection_insight.related_statements
+                    if 1 <= index <= len(related_memories)
                 ]
 
                 # Add a new memory
@@ -642,10 +498,7 @@ class Agent(BaseModel):
             },
         )
 
-        response = await chat_llm.get_chat_completion(
-            gossip_prompter.prompt,
-            loading_text="🤔 Creating gossip...",
-        )
+        response = await chat_llm.complete(gossip_prompter.prompt)
 
         self._log(
             "Gossip",
@@ -670,16 +523,6 @@ class Agent(BaseModel):
         """
 
         self._log("Starting to Plan", "📝")
-
-        low_temp_llm = ChatModel(DEFAULT_SMART_MODEL, temperature=0, streaming=True)
-
-        # Make the plan parser
-        plan_parser = OutputFixingParser.from_llm(
-            parser=PydanticOutputParser(
-                pydantic_object=LLMPlanResponse,
-            ),
-            llm=low_temp_llm.defaultModel,
-        )
 
         # Get a summary of the recent activity
         if (
@@ -708,28 +551,22 @@ class Agent(BaseModel):
                     f"{index}. {plan.description}"
                     for index, plan in enumerate(self.plans)
                 ],
-                "format_instructions": plan_parser.get_format_instructions(),
                 "location_context": self.context.location_context_string(self.id),
                 "thought_process": thought_process,
             },
         )
 
-        chat_llm = ChatModel(temperature=0, streaming=True, request_timeout=600)
+        chat_llm = ChatModel()
+        plans_response = await chat_llm.parse(plan_prompter.prompt, LLMPlanResponse)
 
-        # Get the plans
-        response = await chat_llm.get_chat_completion(
-            plan_prompter.prompt,
-            loading_text="🤔 Making plans...",
-        )
-
-        # Parse the response into an object
-        parsed_plans_response: LLMPlanResponse = plan_parser.parse(response)
+        locations = {
+            location.name: location for location in await self.allowed_locations
+        }
 
         invalid_locations = [
             plan.location_name
-            for plan in parsed_plans_response.plans
-            if plan.location_name
-            not in [location.name for location in await self.allowed_locations]
+            for plan in plans_response.plans
+            if plan.location_name not in locations
         ]
 
         if invalid_locations:
@@ -738,20 +575,10 @@ class Agent(BaseModel):
                 f"The following locations are invalid: {invalid_locations}",
             )
 
-            # Get the plans
-            response = await chat_llm.get_chat_completion(
-                plan_prompter.prompt
-                + [
-                    AIMessage(content=response),
-                    HumanMessage(
-                        content=f"Your response included the following invalid location_ids: {invalid_locations}. Please try again."
-                    ),
-                ],
-                loading_text="🤔 Correcting plans...",
+            plans_response = await chat_llm.parse(
+                f"{plan_prompter.prompt}\n\nAn earlier answer used locations that do not exist: {invalid_locations}. Use only these: {list(locations)}.",
+                LLMPlanResponse,
             )
-
-            # Parse the response into an object
-            parsed_plans_response: LLMPlanResponse = plan_parser.parse(response)
 
         # Delete existing plans
         self.plans = []
@@ -759,22 +586,19 @@ class Agent(BaseModel):
         # Make a bunch of new plan objects, put em into a list
         new_plans: list[SinglePlan] = []
 
-        for plan in parsed_plans_response.plans:
+        for plan in plans_response.plans:
             new_plan = SinglePlan(
                 description=plan.description,
-                location=next(
-                    (
-                        location
-                        for location in await self.allowed_locations
-                        if str(location.name) == str(plan.location_name)
-                    ),
-                    None,
-                ),
+                # stay here if the location still doesn't exist
+                location=locations.get(plan.location_name, self.location),
                 max_duration_hrs=plan.max_duration_hrs,
                 agent_id=self.id,
                 stop_condition=plan.stop_condition,
             )
             new_plans.append(new_plan)
+
+        if not new_plans:
+            raise ValueError(f"{self.full_name} made an empty plan")
 
         # update the local agent object
         self.plans = new_plans
@@ -799,13 +623,6 @@ class Agent(BaseModel):
 
         self._log("React", "Deciding how to react to recent events...")
 
-        # LLM call to decide how to react to new events
-        # Make the reaction parser
-        reaction_parser = OutputFixingParser.from_llm(
-            parser=PydanticOutputParser(pydantic_object=LLMReactionResponse),
-            llm=ChatModel(temperature=0).defaultModel,
-        )
-
         # Get a summary of the recent activity
         if (
             datetime.now(pytz.utc) - self.last_summarized_activity
@@ -818,7 +635,6 @@ class Agent(BaseModel):
         reaction_prompter = Prompter(
             PromptString.REACT,
             {
-                "format_instructions": reaction_parser.get_format_instructions(),
                 "full_name": self.full_name,
                 "private_bio": self.private_bio,
                 "directives": str(self.directives),
@@ -836,14 +652,9 @@ class Agent(BaseModel):
         )
 
         # Get the reaction
-        llm = ChatModel(DEFAULT_SMART_MODEL, temperature=0)
-        response = await llm.get_chat_completion(
-            reaction_prompter.prompt,
-            loading_text="🤔 Deciding how to react...",
+        parsed_reaction_response = await ChatModel().parse(
+            reaction_prompter.prompt, LLMReactionResponse
         )
-
-        # parse the reaction response
-        parsed_reaction_response: LLMReactionResponse = reaction_parser.parse(response)
 
         self._log(
             "Reaction",
@@ -864,7 +675,7 @@ class Agent(BaseModel):
         self._log("Act", "Starting to act on plan.")
 
         # If we are not in the right location, move to the new location
-        if (hasattr(plan, 'location') and plan.location and self.location.id != plan.location.id):
+        if plan.location and self.location.id != plan.location.id:
             await self._move_to_location(plan.location)
 
         # Observe and react to new events
@@ -872,21 +683,23 @@ class Agent(BaseModel):
 
         # Gather relevant memories
         relevant_memories = await get_relevant_memories(
-            plan.related_message.get_event_message()
-            if plan.related_message
-            else plan.description,
+            (
+                plan.related_message.get_event_message()
+                if plan.related_message
+                else plan.description
+            ),
             memories=self.memories,
             k=20,
         )
 
-        self.plan_executor = PlanExecutor(
+        plan_executor = PlanExecutor(
             self.id,
             world_context=self.context,
-            message_to_respond_to=plan.related_message,
+            directives=self.directives,
             relevant_memories=relevant_memories,
         )
 
-        resp: PlanExecutorResponse = await self.plan_executor.start_or_continue_plan(
+        resp: PlanExecutorResponse = await plan_executor.execute(
             plan, tools=self._get_current_tools()
         )
 
@@ -930,15 +743,6 @@ class Agent(BaseModel):
             # update the plan in the db
             await self._upsert_plan_rows([plan])
 
-            # IF the tool use failed, there will be no tool object
-            if resp.tool:
-                tool_usage_summary = await resp.tool.summarize_usage(
-                    plan_description=plan.description,
-                    tool_input=resp.tool_input,
-                    tool_result=resp.output,
-                    agent_full_name=self.full_name,
-                )
-
         # If the plan is done, remove it from the list of plans
         elif resp.status == PlanStatus.DONE:
             self._log("Action Completed", f"{plan.description}")
@@ -980,7 +784,7 @@ class Agent(BaseModel):
 
         self.last_checked_events = datetime.now(pytz.utc)
 
-        (events, _) = await self.context.events_manager.get_events(
+        events, _ = await self.context.events_manager.get_events(
             after=last_checked_events, witness_ids=[self.id], force_refresh=True
         )
 
@@ -991,15 +795,13 @@ class Agent(BaseModel):
 
         if len(events) > 0:
             # Make new memories based on the events
-            new_memories = [
+            for event in events:
                 await self._add_memory(
                     event.description,
                     created_at=event.timestamp,
                     type=MemoryType.OBSERVATION,
                     log=False,
                 )
-                for event in events
-            ]
 
         return events
 
@@ -1065,10 +867,29 @@ class Agent(BaseModel):
             self.plans = self.plans[1:]
 
         # If the reaction calls to postpone the current plan, insert the new plan at the top
-        elif self.react_response.reaction == Reaction.POSTPONE:
-            # create a new plan from the LLMSinglePlan
-            new_plan = await SinglePlan.from_llm_single_plan(self.id, self.react_response.new_plan)
-            self.plans.insert(0, new_plan)
+        elif (
+            self.react_response.reaction == Reaction.POSTPONE
+            and self.react_response.new_plan
+        ):
+            llm_plan = self.react_response.new_plan
+            location = next(
+                (
+                    location
+                    for location in await self.allowed_locations
+                    if location.name == llm_plan.location_name
+                ),
+                self.location,
+            )
+            self.plans.insert(
+                0,
+                SinglePlan(
+                    description=llm_plan.description,
+                    max_duration_hrs=llm_plan.max_duration_hrs,
+                    stop_condition=llm_plan.stop_condition,
+                    agent_id=self.id,
+                    location=location,
+                ),
+            )
 
         # Work through the plans
         await self._do_first_plan()

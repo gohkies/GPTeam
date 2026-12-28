@@ -5,11 +5,9 @@ import random
 from src.utils.database.base import Tables
 from src.utils.database.client import get_database
 
-from ..config import AgentConfig, load_config
+from ..config import AgentConfig
 from ..general import seed_uuid
-from ..parameters import DISCORD_ENABLED
-
-config = load_config()
+from ..parameters import DISCORD_ENABLED, config
 
 
 worlds = [
@@ -43,7 +41,7 @@ agents = [
         "private_bio": agent.private_bio,
         "public_bio": agent.public_bio,
         "directives": agent.directives,
-        "authorized_tools": [],
+        "authorized_tools": [tool.value for tool in agent.authorized_tools],
         "ordered_plan_ids": [seed_uuid(f"agent-{agent.id}-initial-plan")],
         "world_id": config.world_id,
         "location_id": random.choice(locations)["id"],

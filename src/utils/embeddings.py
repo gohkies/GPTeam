@@ -1,32 +1,42 @@
-import numpy as np
-import openai
-import openai.error
-import asyncio
+import hashlib
+import os
+import re
 
-from ..utils.cache import json_cache
+import numpy as np
+
+EMBEDDING_MODEL = "text-embedding-3-small"
+EMBEDDING_SIZE = 1536
+
+_client = None
 
 
 def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
-    dot_product = np.dot(a, b)
-    norm_a = np.linalg.norm(a)
-    norm_b = np.linalg.norm(b)
-
-    similarity = dot_product / (norm_a * norm_b)
-    return similarity
+    norm = np.linalg.norm(a) * np.linalg.norm(b)
+    return float(np.dot(a, b) / norm) if norm else 0.0
 
 
-async def get_embedding(text: str, model="text-embedding-ada-002", max_retries=3) -> np.ndarray:
-    for attempt in range(max_retries):
-        try:
-            response: list[float] = await openai.Embedding.acreate(
-                input=[text.replace("\n", " ")], model=model
-            )
+def local_embedding(text: str) -> np.ndarray:
+    """Word-overlap embedding, for running without an OpenAI key.
 
-            embedding = response["data"][0]["embedding"]
+    It matches shared words, not meaning."""
+    vector = np.zeros(EMBEDDING_SIZE)
+    for word in re.findall(r"\w+", text.lower()):
+        digest = hashlib.sha256(word.encode()).digest()
+        vector[int.from_bytes(digest[:4], "big") % EMBEDDING_SIZE] += 1
+    return vector
 
-            return np.array(embedding)
-        except Exception as e:
-            if attempt < max_retries - 1:
-                await asyncio.sleep(1)  # Wait for 1 second before retrying
-            else:
-                raise e  # If all retries failed, raise the exception
+
+async def get_embedding(text: str) -> np.ndarray:
+    global _client
+    if not os.getenv("OPENAI_API_KEY"):
+        return local_embedding(text)
+
+    if _client is None:
+        from openai import AsyncOpenAI
+
+        _client = AsyncOpenAI()
+
+    response = await _client.embeddings.create(
+        input=[text.replace("\n", " ")], model=EMBEDDING_MODEL
+    )
+    return np.array(response.data[0].embedding)

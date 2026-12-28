@@ -2,6 +2,7 @@
 
 import os
 import platform
+import shutil
 import subprocess
 
 
@@ -57,7 +58,7 @@ if __name__ == "__main__":
     # copy .env.example to .env
     if not os.path.exists(".env"):
         print("Creating .env file...")
-        subprocess.run(["cp", ".env.example", ".env"], check=True)
+        shutil.copy(".env.example", ".env")
 
     print("Installing dependencies...")
     subprocess.run(["poetry", "install"], check=True)
@@ -66,5 +67,5 @@ if __name__ == "__main__":
     subprocess.run(["poetry", "run", "db-reset"], check=True)
 
     print(
-        "\nSetup complete!\n\n-> You are ready to run the world. Please set your OPENAI_API_KEY in .env and run `poetry run world` to get started."
+        "\nSetup complete!\n\n-> You are ready to run the world. Please set OPENAI_API_KEY or ANTHROPIC_API_KEY in .env and run `poetry run world` to get started."
     )

@@ -1,22 +1,28 @@
 import asyncio
-import json
 import os
 import re
 
-from dotenv import load_dotenv
 from quart import Quart, abort, make_response, send_file, websocket
 
 from src.utils.database.base import Tables
+from src.trading.broker import get_broker
 from src.utils.database.client import get_database
 
-load_dotenv()
+
+def trading_state():
+    """What the trading panel shows, or None if this world does not trade"""
+    broker = get_broker()
+    if broker is None:
+        return None
+    return {
+        "feed": broker.feed.description,
+        "portfolio": broker.portfolio(),
+        "proposals": broker.proposals(limit=8),
+    }
 
 
 def get_server():
     app = Quart(__name__)
-
-    app.config["ENV"] = "development"
-    app.config["DEBUG"] = True
 
     @app.route("/")
     async def index():
@@ -29,7 +35,7 @@ def get_server():
         position = 0
         while True:
             await asyncio.sleep(0.25)
-            with open(file_path, "r") as log_file:
+            with open(file_path, "r", encoding="utf-8") as log_file:
                 log_file.seek(position)
                 line = log_file.readline()
                 if line:
@@ -52,14 +58,15 @@ def get_server():
     @app.websocket("/world")
     async def world_websocket():
         while True:
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(1)
             database = await get_database()
             worlds = await database.get_all(Tables.Worlds)
 
             if not worlds:
                 abort(404, "No worlds found")
 
-            id = worlds[0]["id"]
+            world = worlds[-1]
+            id = world["id"]
 
             # get all locations
             locations = await database.get_by_field(
@@ -86,7 +93,11 @@ def get_server():
             sorted_agents = sorted(agents_state, key=lambda k: k["full_name"])
 
             await websocket.send_json(
-                {"agents": sorted_agents, "name": worlds[0]["name"]}
+                {
+                    "agents": sorted_agents,
+                    "name": world["name"],
+                    "trading": trading_state(),
+                }
             )
 
     return app

@@ -63,7 +63,7 @@ class WorldContext(BaseModel):
         event.witness_ids = [UUID(witness["id"]) for witness in agents_at_location]
 
         # This code is helpful when an agent is changing location
-        if event.agent_id not in event.witness_ids:
+        if event.agent_id and event.agent_id not in event.witness_ids:
             event.witness_ids.append(event.agent_id)
 
         # Add event to the db

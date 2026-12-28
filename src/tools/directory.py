@@ -1,8 +1,3 @@
-from datetime import datetime
-from uuid import UUID
-
-from pydantic import BaseModel, Field
-
 from ..tools.context import ToolContext
 
 
@@ -10,15 +5,13 @@ def consult_directory(
     tool_context: ToolContext,
     agent_input: str = None,
 ):
-    """Shows a list of all agents and their current locations"""
-
-    # first, craft the event object
+    """Shows a list of all the other agents"""
     agents = tool_context.context.agents
 
     directory = ""
 
-    for index, agent in enumerate(agents):
-        if agent["id"] == tool_context.agent_id:
+    for agent in agents:
+        if str(agent["id"]) == str(tool_context.agent_id):
             continue
 
         directory += (

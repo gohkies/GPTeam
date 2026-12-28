@@ -16,21 +16,37 @@
 
 ## About GPTeam
 
-GPTeam uses GPT-4 to create multiple agents who collaborate to achieve predefined goals. The main objective of this project is to explore the potential of GPT models in enhancing multi-agent productivity and effective communication.
+GPTeam runs a small team of AI agents that talk to each other, remember things and work towards shared goals. In this fork the team is a trading desk.
+
+**All trading is simulated.** The desk uses pretend money and made-up prices, and no code here connects to a broker. The made-up prices are noise, so a profit in this simulation says nothing about how the agents would do in a real market.
+
+## The trading desk
+
+| Agent | Job | Special permission |
+| --- | --- | --- |
+| Maya | Studies the market data and shares ideas | None |
+| Theo | Turns ideas into trade proposals | `propose-trade` |
+| Iris | Checks each proposal and approves or rejects it | `review-trade` |
+
+A trade happens only when one agent proposes it and a different one approves it. The account then applies its limits in code (`src/trading/broker.py`), so the agents can't talk their way past them. The limits are checked when a trade is proposed and again when it is approved:
+
+- At most 25% of the account in one instrument, and at most 80% invested in total
+- No more buying for the day (UTC) after a 3% loss
+- No short selling and no borrowing
+- Proposals expire after 30 minutes
+
+Change the limits, the starting cash, the fees and the instruments under `trading` in `config.json`.
 
 ## Getting started
 
-To begin exploring GPTeam, follow these steps:
+You need Python 3.11 to 3.13.
 
-1. Clone the project repository to your local machine
-2. Move to the repository: `cd gpteam`
-3. Run `python setup.py` to check your environment setup and configure it as needed
-4. Update the environment variables in `.env` with your API Keys. You will need an OpenAI API key, which you can obtain [here](https://platform.openai.com/account/api-keys). Supplying API keys for optional services will enable the use of other tools.
-5. Launch the world by running `poetry run world`
+1. Clone the repository and move into it: `cd gpteam`
+2. Run `python setup.py` to install everything and create the database
+3. Put an OpenAI or Anthropic API key in `.env`
+4. Start the desk with `poetry run world`, then watch it at http://127.0.0.1:5000
 
-To run the world cheaply, you can use `poetry run world --turbo`. This will use gpt3.5-turbo for all LLM calls which is a lot cheaper, but expect worse results!
-
-Now you can observe the world in action and watch as the agents interact with each other, working together to accomplish their assigned directives.
+The agents call paid models. Each run stops after 500 model calls, which you can change with `MAX_MODEL_CALLS` in `.env`. `poetry run world --turbo` uses the cheaper model for everything.
 
 ## How it works
 
@@ -41,17 +57,27 @@ GPTeam employs separate agents, each equipped with a memory, that interact with 
 The world is a busy place! To get a view of what different agents are doing whilst the world is running, you can visit the `agents/` folder where there is a txt file for each agent containing a summary of their current state.
 ## Changing the world
 
-To change the world, all you need to do is:
-
-1. Make changes to the `config.json` by updating the available agents or locations
-2. Reset your database: `poetry run db-reset`
+1. Change the agents, locations or trading settings in `config.json`
+2. Reset the database: `poetry run db-reset`. This also starts a new paper account.
 3. Run the world again: `poetry run world`
+
+The original office comedy is in `worlds/office.json`. To run it, set `WORLD_CONFIG=./worlds/office.json` in `.env` and reset the database.
 
 ## Setting up the Discord Integration
 Read through the dedicated [Discord setup docs](DISCORD.md)
 
-## Using with Anthropic Claude
-Make sure you have an `ANTHROPIC_API_KEY` in your env, then you can use `poetry run world --claude` which will run the world using `claude-v1` for some calls and `claude-v1-instant` for others.
+## Choosing the models
+
+With only an `ANTHROPIC_API_KEY`, the world uses Claude. With both keys it uses OpenAI, unless you run `poetry run world --claude`. The default models are in `src/utils/model_name.py`, and `SMART_MODEL` and `FAST_MODEL` in `.env` override them.
+
+Claude Opus 5.6 needs an organization with 30-day data retention. If yours has zero data retention, set `SMART_MODEL=claude-opus-5-5`.
+
+Without an OpenAI key, agents find memories and documents by matching words instead of meaning. Reset the database after you add or remove that key.
+
+## Running the tests
+
+`poetry run pytest`. The tests use made-up model replies, so they need no API key.
+
 ## Contributing
 
 We enthusiastically welcome contributions to GPTeam! To contribute, please follow these steps:

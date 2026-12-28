@@ -93,8 +93,47 @@
           <div className="w-full my-2 px-6 text-center">
             <h1 className="text-xl font-bold">🌎&nbsp;&nbsp;{worldState.name}</h1>
           </div>
+          {worldState.trading && <TradingPanel trading={worldState.trading} />}
           <div className="h-screen flex w-screen px-3">
             {worldState && worldState.agents.map((agent) => <AgentWindow agent={agent} logLines={logs[agent.full_name] || []} columnWidth={`${100 / worldState.agents.length}%`} />)}
+          </div>
+        </div>
+      );
+    }
+
+    const money = (n) => n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const signed = (n) => (n >= 0 ? '+' : '') + money(n);
+
+    const PROPOSAL_COLORS = { pending: 'yellow', filled: 'lightgreen', rejected: 'salmon', refused: 'salmon', expired: 'gray' };
+
+    function TradingPanel({ trading }) {
+      const { portfolio, proposals, feed } = trading;
+      return (
+        <div className="mx-6 mb-3 p-4 bg-black rounded-md text-sm">
+          <div className="mb-3 font-bold text-yellow-300">{feed}. Paper money only.</div>
+          <div className="flex">
+            <div className="w-1/2 pr-6">
+              <p className="text-lg font-bold">Account {money(portfolio.value)}</p>
+              <p>Profit {signed(portfolio.profit)}, today {(portfolio.day_change_pct * 100).toFixed(2)}%, cash {money(portfolio.cash)}</p>
+              <ul className="mt-2">
+                {portfolio.positions.length === 0 && <li>No positions yet</li>}
+                {portfolio.positions.map((p) => (
+                  <li key={p.symbol}><b>{p.symbol}</b> {p.quantity} at {money(p.price)}, profit {signed(p.profit)}</li>
+                ))}
+              </ul>
+            </div>
+            <div className="w-1/2">
+              <p className="text-lg font-bold">Trade proposals</p>
+              <ul className="mt-2">
+                {proposals.length === 0 && <li>None yet</li>}
+                {proposals.map((p) => (
+                  <li key={p.id} title={p.review_note || p.reason}>
+                    #{p.id} {p.side} {p.quantity} {p.symbol} by {p.proposed_by}: <span style={{ color: PROPOSAL_COLORS[p.status] }}>{p.status}</span>
+                    {p.fill_price ? ` at ${money(p.fill_price)}` : ''}
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
         </div>
       );

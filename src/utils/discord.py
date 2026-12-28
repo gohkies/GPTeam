@@ -1,77 +1,94 @@
 import asyncio
-import os
 import sys
 
 import hikari
 from aiohttp import ServerDisconnectedError
-from openai import ChatCompletion
 
+from src.event.base import Event, EventType, MessageEventSubtype
 from src.utils.database.base import Tables
 from src.utils.database.client import get_database
 from src.utils.parameters import ANNOUNCER_DISCORD_TOKEN
 
-rest = hikari.RESTApp()
-event_loop = asyncio.get_event_loop()
-rest_started = False
+_rest = None
 
 
-async def _send_message(
-    token, channel_id, message, rest_client: hikari.RESTApp, retries=3, delay=5
-):
+async def send_message(token, channel_id, message, retries=3, delay=5):
+    global _rest
+    if _rest is None:
+        _rest = hikari.RESTApp()
+        await _rest.start()
+
     for attempt in range(retries):
         try:
-            async with rest_client.acquire(token, "BOT") as client:
-                message = await client.create_message(channel_id, message)
-            return message
-        except asyncio.TimeoutError:
-            if attempt < retries - 1:  # If it's not the last attempt
-                await asyncio.sleep(delay)  # Wait for a while before trying again
-            else:
-                raise  # Raise the TimeoutError if all retries have failed
-        except ServerDisconnectedError:
-            if attempt < retries - 1:
-                await asyncio.sleep(delay)
-            else:
+            async with _rest.acquire(token, "BOT") as client:
+                return await client.create_message(channel_id, message)
+        except (asyncio.TimeoutError, ServerDisconnectedError):
+            if attempt == retries - 1:
                 raise
-
-
-async def send_message_async(token, channel_id, message):
-    global rest_started
-    if not rest_started:
-        await rest.start()
-        rest_started = True
-
-    return await _send_message(token, channel_id, message, rest)
-
-
-def send_message(token, channel_id, message):
-    return event_loop.run_until_complete(
-        _send_message(token, channel_id, message, rest)
-    )
+            await asyncio.sleep(delay)
 
 
 async def announce_bot_move(bot_name: str, left_channel_id: str, enter_channel_id):
-    return (
-        await send_message_async(
-            ANNOUNCER_DISCORD_TOKEN, left_channel_id, f"{bot_name} left the room."
-        ),
-        await send_message_async(
-            ANNOUNCER_DISCORD_TOKEN, enter_channel_id, f"{bot_name} entered the room."
-        ),
+    await send_message(
+        ANNOUNCER_DISCORD_TOKEN, left_channel_id, f"{bot_name} left the room."
+    )
+    await send_message(
+        ANNOUNCER_DISCORD_TOKEN, enter_channel_id, f"{bot_name} entered the room."
     )
 
 
-async def close_rest_app():
-    global rest_started
-    if rest_started:
-        await rest.close()
-        rest_started = False
+async def record_human_message(
+    channel_id: str,
+    message_id: str,
+    author: str,
+    author_id: str,
+    content: str,
+    timestamp,
+    reply_to_id: str = None,
+    reply_to_content: str = None,
+) -> bool:
+    """Save what a human wrote in a location's channel, for the agents there"""
+    database = await get_database()
+    locations = await database.get_by_field(
+        Tables.Locations, "channel_id", str(channel_id)
+    )
+    if len(locations) == 0:
+        return False
+    location_id = locations[0]["id"]
+
+    # Only the witnesses of an event learn about it
+    agents = await database.get_by_field(Tables.Agents, "location_id", str(location_id))
+    witness_ids = [agent["id"] for agent in agents]
+
+    subtype = MessageEventSubtype.HUMAN_IN_CHANNEL
+    description = f"{author} (human) said: {content}"
+    metadata = {"discord_id": str(message_id), "human_id": str(author_id)}
+
+    if reply_to_id is not None:
+        asked = await database.get_messages_by_discord_id(str(reply_to_id))
+        if len(asked) > 0:
+            subtype = MessageEventSubtype.HUMAN_AGENT_REPLY
+            description = f'{author} (human) replied to "{reply_to_content}": {content}'
+            metadata["referenced_event_id"] = str(asked[0]["id"])
+            metadata["referenced_agent_id"] = str(asked[0]["agent_id"])
+
+    event = Event(
+        type=EventType.MESSAGE,
+        subtype=subtype,
+        description=description,
+        location_id=str(location_id),
+        timestamp=timestamp,
+        metadata=metadata,
+        witness_ids=witness_ids,
+    )
+    await database.insert(Tables.Events, event.db_dict())
+    return True
 
 
 def discord_listener():
-    print("Starting Discord listener")
     if not ANNOUNCER_DISCORD_TOKEN:
         return
+    print("Starting Discord listener")
     sys.stdout = open("discord_server.out", "a", buffering=1)
     sys.stderr = open("discord_server_errors.out", "a", buffering=1)
     print("Starting Discord listener")
@@ -82,85 +99,21 @@ def discord_listener():
 
     @bot.listen()
     async def inbound_message(event: hikari.GuildMessageCreateEvent) -> None:
-        """If a non-bot user mentions your bot, respond with 'Pong!'."""
-
         # Do not respond to bots nor webhooks pinging us, only user accounts
         if not event.is_human:
             return
 
-        me = bot.get_me()
-
-        if me.id in event.message.user_mentions_ids:
-            message = (
-                ChatCompletion.create(
-                    model="gpt-3.5-turbo",
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": "You are an AI that impersonates characters from fiction",
-                        },
-                        {
-                            "role": "user",
-                            "content": "Can you send me something ominous that Big Brother from 1984 might say? It doesn't have to be literally from the book, just more in the spirit of the character. Reply with only the message content, no quotes, or other commentary.",
-                        },
-                    ],
-                    temperature=0.9,
-                )
-                .choices[0]
-                .message.content
-            )
-
-            await event.message.respond(message, reply=True)
-            return
-
-        database = await get_database()
-        locations = await database.get_by_field(
-            Tables.Locations, "channel_id", str(event.message.channel_id)
-        )
-        if len(locations) == 0:
-            return
-        location = locations[0]
-
-        if event.message.type == hikari.MessageType.REPLY:
-            referenced_message = event.message.referenced_message
-            if referenced_message is None:
-                return
-            referenced_event = await database.get_messages_by_discord_id(
-                str(referenced_message.id)
-            )
-            if len(referenced_event) == 0:
-                return
-            referenced_event = referenced_event[0]
-            question = referenced_message.content.split(":")[1].strip()
-            await database.insert(
-                Tables.Messages,
-                {
-                    "timestamp": event.message.timestamp,
-                    "type": "message",
-                    "subtype": "human-agent-reply",
-                    "description": f'{event.message.author.username}#{event.message.author.discriminator} (human) replied to question "{question}": {event.message.content}',
-                    "location_id": str(location.id),
-                    "metadata": {
-                        "discord_id": str(event.message.id),
-                        "referenced_event_id": str(referenced_event.id),
-                        "referenced_agent_id": str(referenced_event.agent_id),
-                        "human_id": str(event.message.author.id),
-                    },
-                },
-            )
-            return
-        await database.insert(
-            Tables.Messages,
-            {
-                "timestamp": event.message.timestamp,
-                "type": "message",
-                "subtype": "human-in-channel",
-                "description": f"{event.message.author.username}#{event.message.author.discriminator} said: {event.message.content}",
-                "location_id": str(location.id),
-                "metadata": {
-                    "discord_id": str(event.message.id),
-                },
-            },
+        message = event.message
+        asked = message.referenced_message
+        await record_human_message(
+            channel_id=str(message.channel_id),
+            message_id=str(message.id),
+            author=message.author.username,
+            author_id=str(message.author.id),
+            content=message.content or "",
+            timestamp=message.timestamp,
+            reply_to_id=str(asked.id) if asked else None,
+            reply_to_content=asked.content if asked else None,
         )
 
     bot.run()
