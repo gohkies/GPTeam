@@ -2,7 +2,7 @@ from pydantic import BaseModel, Field
 
 
 class ReflectionQuestions(BaseModel):
-    questions: tuple[str, str, str] = Field(description="The questions we can answer")
+    questions: list[str] = Field(description="The 3 questions we can answer")
 
 
 class ReflectionInsight(BaseModel):

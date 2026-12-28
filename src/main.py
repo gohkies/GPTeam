@@ -1,13 +1,10 @@
 import asyncio
 import os
-import subprocess
+import sys
 import traceback
 import webbrowser
 from multiprocessing import Process
 from time import sleep
-
-import openai
-from dotenv import load_dotenv
 
 from src.utils.database.client import get_database
 from src.utils.discord import discord_listener
@@ -17,16 +14,11 @@ from .utils.colors import LogColor
 from .utils.database.base import Tables
 from .utils.formatting import print_to_console
 from .utils.logging import init_logging
-from .utils.parameters import DISCORD_ENABLED
+from .utils.parameters import DEFAULT_FAST_MODEL, DEFAULT_SMART_MODEL
 from .web import get_server
-
-load_dotenv()
-
-init_logging()
 
 
 async def run_world_async():
-    openai.api_key = os.getenv("OPENAI_API_KEY")
     try:
         database = await get_database()
 
@@ -43,7 +35,13 @@ async def run_world_async():
             "\n",
         )
 
-        await world.run()
+        try:
+            await world.run()
+        finally:
+            print(
+                "The agents have stopped. Any open positions keep their stops and targets for as long as this program runs."
+            )
+            await world.guard_open_positions()
     except Exception:
         print(traceback.format_exc())
     finally:
@@ -68,7 +66,18 @@ def run_in_new_loop(coro):
         loop.close()
 
 
+def check_api_key():
+    models = {DEFAULT_SMART_MODEL, DEFAULT_FAST_MODEL}
+    for model in models:
+        key = "ANTHROPIC_API_KEY" if model.startswith("claude") else "OPENAI_API_KEY"
+        if not os.getenv(key):
+            sys.exit(f"Set {key} in .env to use {model}, then run this again.")
+
+
 def run():
+    check_api_key()
+    init_logging()
+
     process_discord = Process(target=discord_listener)
     process_world = Process(target=run_world)
     process_server = Process(target=run_server)

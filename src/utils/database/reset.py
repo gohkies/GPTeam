@@ -1,9 +1,10 @@
 import asyncio
 import os
 import subprocess
-from asyncio import events
 
 from dotenv import load_dotenv
+
+from src.trading.broker import reset_broker
 
 from .seed import seed
 
@@ -14,13 +15,12 @@ async def reset():
     DATABASE_PROVIDER = os.getenv("DATABASE_PROVIDER", "sqlite")
 
     if DATABASE_PROVIDER == "supabase":
-        subprocess.run(["supabase", "db", "reset"])
+        subprocess.run(["supabase", "db", "reset"], check=True)
     else:
         if os.path.exists("database.db"):
             os.remove("database.db")
 
-        if os.path.exists("vectors.pickle.gz"):
-            os.remove("vectors.pickle.gz")
+    reset_broker()
 
     print("database reset")
 

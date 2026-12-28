@@ -3,7 +3,6 @@ from pydantic import BaseModel, Field
 from src.tools.context import ToolContext
 from src.utils.database.base import Tables
 from src.utils.database.client import get_database
-from src.utils.embeddings import get_embedding
 
 # pydantic model for the document tool
 
@@ -18,7 +17,15 @@ class SaveDocumentToolInput(BaseModel):
 async def save_document(title: str, document: str, tool_context: ToolContext):
     normalized_title = title.lower().strip().replace(" ", "_")
 
-    await (await get_database()).insert_document_with_embedding(
+    database = await get_database()
+
+    # Saving under an existing title replaces that document
+    for existing in await database.get_by_field(
+        Tables.Documents, "normalized_title", normalized_title
+    ):
+        await database.delete(Tables.Documents, existing["id"])
+
+    await database.insert_document_with_embedding(
         {
             "title": title,
             "normalized_title": normalized_title,
@@ -45,8 +52,8 @@ async def read_document(title: str, tool_context: ToolContext):
             await (await get_database()).get_by_field(
                 Tables.Documents, "normalized_title", normalized_title
             )
-        )[0]["content"]
-    except Exception:
+        )[-1]["content"]
+    except IndexError:
         return f"Document not found: {title}"
     return f"""Document found: {title}
 Content:
@@ -60,11 +67,9 @@ class SearchDocumentsToolInput(BaseModel):
 
 
 async def search_documents(query: str, tool_context: ToolContext):
-    # documents = await (await get_database()).search_document_embeddings(query, 10)
-    if True:
+    documents = await (await get_database()).search_document_embeddings(query, 10)
+    if not documents:
         return f"No documents found for query: {query}"
-    document_names = (
-        '"' + '"\n"'.join(map(lambda document: document["title"], documents)) + '"'
-    )
-    return f"""Documents found for query "{query}": 
+    document_names = "\n".join(f'"{document["title"]}"' for document in documents)
+    return f"""Documents found for query "{query}":
 {document_names}"""

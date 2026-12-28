@@ -1,19 +1,16 @@
-import datetime
 import os
-from typing import Any, Coroutine, Dict, List
+from typing import Any, Dict, List
 
-from colorama import Fore
-from numpy import ndarray
+from supabase import AsyncClient, create_async_client
 
 from src.utils.colors import LogColor
 from src.utils.database.base import DatabaseProviderSingleton, Tables
-from src.utils.database.clients.supabase_client import Client, create_client
 from src.utils.embeddings import get_embedding
 from src.utils.formatting import print_to_console
 
 
 class SupabaseDatabase(DatabaseProviderSingleton):
-    client: Client
+    client: AsyncClient
 
     def __init__(self, client):
         # instantiate like this
@@ -66,7 +63,7 @@ class SupabaseDatabase(DatabaseProviderSingleton):
         ).data
 
     async def get_memories_since(
-        self, timestamp: datetime, agent_id: str
+        self, timestamp: str, agent_id: str
     ) -> List[Dict[str, Any]]:
         return (
             await self.client.table(Tables.Memories.value)
@@ -104,15 +101,14 @@ class SupabaseDatabase(DatabaseProviderSingleton):
             await self.client.table("Events")
             .select()
             .eq("metadata->>discord_id", discord_id)
-            .single()
+            .execute()
         ).data
 
     async def insert(
         self, table: Tables, data: dict | list[dict], upsert=False
     ) -> None:
-        return (
-            await self.client.table(table.value).insert(data, upsert=upsert).execute()
-        )
+        query = self.client.table(table.value)
+        await (query.upsert(data) if upsert else query.insert(data)).execute()
 
     async def update(self, table: Tables, id: str, data: dict) -> None:
         return await self.client.table(table.value).update(data).eq("id", id).execute()
@@ -123,32 +119,29 @@ class SupabaseDatabase(DatabaseProviderSingleton):
     async def insert_document_with_embedding(
         self, data: dict, embedding_text: str
     ) -> None:
-        data["embedding"] = await get_embedding(embedding_text)
+        data["embedding"] = (await get_embedding(embedding_text)).tolist()
         await self.insert(Tables.Documents, data)
 
     async def search_document_embeddings(self, embedding_text: str, limit: int = 10):
         embedding = await get_embedding(embedding_text)
-        return (
-            await (
-                await self.client.rpc(
-                    "match_documents",
-                    {
-                        "query_embedding": list(embedding),
-                        "match_threshold": 0.78,
-                        "match_count": limit,
-                    },
-                )
-            ).execute()
-        ).data
+        response = await self.client.rpc(
+            "match_documents",
+            {
+                "query_embedding": embedding.tolist(),
+                "match_threshold": 0.3,
+                "match_count": limit,
+            },
+        ).execute()
+        return response.data
 
-    async def close(self) -> Coroutine[Any, Any, None]:
-        return await super().close()
+    async def close(self) -> None:
+        pass
 
     @classmethod
     async def create(cls):
         url: str = os.getenv("SUPABASE_URL")
         key: str = os.getenv("SUPABASE_KEY")
-        client = create_client(url, key)
+        client = await create_async_client(url, key)
 
         try:
             for table in [e.value for e in Tables]:

@@ -1,39 +1,41 @@
-import datetime
 import json
 import uuid
 from sqlite3 import Cursor
-from typing import Any, Coroutine
+from typing import Any
 
 import aiosqlite
-from genericpath import isfile
-from hyperdb import HyperDB
-from numpy import ndarray
+import numpy as np
 
 from src.utils.database.base import DatabaseProviderSingleton, Tables
+from src.utils.embeddings import cosine_similarity, get_embedding
 
-
-class NumpyArrayEncoder(json.JSONEncoder):
-    def default(self, obj):
-        if isinstance(obj, ndarray):
-            return obj.tolist()
-        return json.JSONEncoder.default(self, obj)
+# Columns that hold JSON. Free text may also start with a bracket, so the other
+# columns are never parsed.
+JSON_COLUMNS = {
+    "allowed_agent_ids",
+    "authorized_tools",
+    "available_tools",
+    "directives",
+    "embedding",
+    "metadata",
+    "ordered_plan_ids",
+    "related_memory_ids",
+    "scratchpad",
+    "witness_ids",
+}
 
 
 def dict_factory(cursor: Cursor, row: Any) -> dict[str, Any]:
     fields = [column[0] for column in cursor.description]
     row = [
-        json.loads(value)
-        if isinstance(value, str) and (value.startswith("[") or value.startswith("{"))
-        else value
-        for value in row
+        json.loads(value) if field in JSON_COLUMNS and isinstance(value, str) else value
+        for field, value in zip(fields, row)
     ]
     return {key: value for key, value in zip(fields, row)}
 
 
 class SqliteDatabase(DatabaseProviderSingleton):
     client: aiosqlite.Connection = None
-    documents = []
-    vector_db: HyperDB = None
 
     async def get_by_id(self, table: Tables, id: str) -> list[dict[str, Any]]:
         async with self.client.execute(
@@ -85,7 +87,7 @@ class SqliteDatabase(DatabaseProviderSingleton):
 
     # needs testing
     async def get_memories_since(
-        self, timestamp: datetime, agent_id: str
+        self, timestamp: str, agent_id: str
     ) -> list[dict[str, Any]]:
         async with self.client.execute(
             f"SELECT * FROM Memories WHERE agent_id = ? AND created_at > ?",
@@ -95,7 +97,7 @@ class SqliteDatabase(DatabaseProviderSingleton):
 
     async def get_should_reflect(self, agent_id: str) -> list[dict[str, Any]]:
         async with self.client.execute(
-            f"SELECT * FROM Memories WHERE id = ? AND type = 'reflection' ORDER BY created_at DESC LIMIT 1",
+            f"SELECT * FROM Memories WHERE agent_id = ? AND type = 'reflection' ORDER BY created_at DESC LIMIT 1",
             (agent_id,),
         ) as cursor:
             return await cursor.fetchall()
@@ -153,60 +155,40 @@ class SqliteDatabase(DatabaseProviderSingleton):
     async def delete(self, table: Tables, id: str) -> None:
         await self.client.execute(f"DELETE FROM {table.value} WHERE id = ?", (id,))
         await self.client.commit()
-        if table == Tables.Documents:
-            indexes = [
-                i for i, x in enumerate(self.vector_db.documents) if x["id"] == id
-            ]
-            if len(indexes) > 0:
-                self.vector_db.remove_document(indexes[0])
 
     async def insert_document_with_embedding(self, data: dict, embedding_text) -> None:
-        if "id" not in data:
-            data["id"] = uuid.uuid4().hex
-        else:
-            if len(await self.get_by_id(Tables.Documents, data["id"])) > 0:
-                await self.delete(Tables.Documents, data["id"])
-        await self.insert(Tables.Documents, data)
-        data["embedding_text"] = embedding_text
-        self.vector_db.add_document(data)
+        embedding = await get_embedding(embedding_text)
+        await self.insert(
+            Tables.Documents, {**data, "embedding": embedding.tolist()}, upsert=True
+        )
 
     async def search_document_embeddings(
         self, embedding_text: str, limit: int = 10
-    ) -> None:
-        if len(self.vector_db.documents) == 0:
+    ) -> list[dict[str, Any]]:
+        documents = await self.get_all(Tables.Documents)
+        if not documents:
             return []
-        docs = self.vector_db.query(
-            embedding_text, top_k=limit, return_similarities=False
-        )
-        return docs
+        query = await get_embedding(embedding_text)
+        scored = [
+            (cosine_similarity(np.array(document["embedding"]), query), document)
+            for document in documents
+        ]
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        return [document for score, document in scored[:limit] if score > 0]
 
     async def close(self) -> None:
         await self.client.close()
-        self.vector_db.save("vectors.pickle.gz")
 
     @classmethod
     async def create(cls):
         cls.client = await aiosqlite.connect("database.db")
-        cls.documents = []
-        cls.vector_db = HyperDB(cls.documents, key="embedding_text")
-        try:
-            if isfile("vectors.pickle.gz"):
-                cls.vector_db.load("vectors.pickle.gz")
-        except:
-            cls.documents = []
-            cls.vector_db = HyperDB(cls.documents, key="embedding_text")
-            pass
-
-        await cls.client.execute(
-            """
+        await cls.client.execute("""
         CREATE TABLE IF NOT EXISTS worlds (
             id TEXT PRIMARY KEY,
             name TEXT
         )
-        """
-        )
-        await cls.client.execute(
-            """
+        """)
+        await cls.client.execute("""
         CREATE TABLE IF NOT EXISTS locations (
             id TEXT PRIMARY KEY,
             name TEXT,
@@ -217,10 +199,8 @@ class SqliteDatabase(DatabaseProviderSingleton):
             allowed_agent_ids TEXT,
             FOREIGN KEY (world_id) REFERENCES worlds (id)
         )
-        """
-        )
-        await cls.client.execute(
-            """
+        """)
+        await cls.client.execute("""
         CREATE TABLE IF NOT EXISTS agents (
             id TEXT PRIMARY KEY,
             full_name TEXT,
@@ -236,10 +216,8 @@ class SqliteDatabase(DatabaseProviderSingleton):
             FOREIGN KEY (world_id) REFERENCES worlds (id),
             FOREIGN KEY (location_id) REFERENCES locations (id)
         )
-        """
-        )
-        await cls.client.execute(
-            """
+        """)
+        await cls.client.execute("""
         CREATE TABLE IF NOT EXISTS plans (
             id TEXT PRIMARY KEY,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -254,10 +232,8 @@ class SqliteDatabase(DatabaseProviderSingleton):
             related_event_id TEXT,
             FOREIGN KEY (agent_id) REFERENCES agents (id)
         )
-        """
-        )
-        await cls.client.execute(
-            """
+        """)
+        await cls.client.execute("""
         CREATE TABLE IF NOT EXISTS events (
             id TEXT PRIMARY KEY,
             timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -270,10 +246,8 @@ class SqliteDatabase(DatabaseProviderSingleton):
             metadata TEXT,
             FOREIGN KEY (agent_id) REFERENCES agents (id)
         )
-        """
-        )
-        await cls.client.execute(
-            """
+        """)
+        await cls.client.execute("""
         CREATE TABLE IF NOT EXISTS memories (
             id TEXT PRIMARY KEY,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -286,10 +260,8 @@ class SqliteDatabase(DatabaseProviderSingleton):
             last_accessed TIMESTAMP,
             FOREIGN KEY (agent_id) REFERENCES agents (id)
         )
-        """
-        )
-        await cls.client.execute(
-            """
+        """)
+        await cls.client.execute("""
         CREATE TABLE IF NOT EXISTS documents (
             id TEXT PRIMARY KEY,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -300,8 +272,7 @@ class SqliteDatabase(DatabaseProviderSingleton):
             embedding TEXT,
             FOREIGN KEY (agent_id) REFERENCES agents (id)
         )
-        """
-        )
+        """)
         await cls.client.commit()
         cls.client.row_factory = dict_factory
         return cls()

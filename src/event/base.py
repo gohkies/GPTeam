@@ -1,14 +1,11 @@
 import asyncio
-import json
-import threading
 from datetime import datetime
 from enum import Enum
 from typing import Any, Optional
 from uuid import UUID, uuid4
 
 import pytz
-from pydantic import BaseModel, Field
-from sqlalchemy import desc
+from pydantic import BaseModel
 
 from src.utils.database.base import Tables
 from src.utils.database.client import get_database
@@ -42,6 +39,11 @@ class MessageEventSubtype(Enum):
 
 Subtype = MessageEventSubtype
 
+HUMAN_SUBTYPES = (
+    MessageEventSubtype.HUMAN_AGENT_REPLY,
+    MessageEventSubtype.HUMAN_IN_CHANNEL,
+)
+
 
 class Event(BaseModel):
     id: UUID
@@ -52,7 +54,7 @@ class Event(BaseModel):
     witness_ids: list[UUID] = []
     description: str
     location_id: UUID
-    metadata: Optional[Any]
+    metadata: Optional[Any] = None
 
     def __init__(
         self,
@@ -79,14 +81,10 @@ class Event(BaseModel):
         if isinstance(agent_id, str):
             agent_id = UUID(agent_id)
 
-        for witness_id in witness_ids:
-            if isinstance(witness_id, str):
-                witness_id = UUID(witness_id)
-
         subtype = Subtype(subtype) if subtype is not None else None
         if (
             type == EventType.MESSAGE
-            and subtype != MessageEventSubtype.HUMAN_AGENT_REPLY
+            and subtype not in HUMAN_SUBTYPES
             and agent_id is None
         ):
             raise ValueError("agent_id must be provided for message events")
@@ -100,16 +98,16 @@ class Event(BaseModel):
             agent_id=agent_id,
             location_id=location_id,
             metadata=metadata,
-            witness_ids=witness_ids,
+            witness_ids=witness_ids or [],
         )
 
     def db_dict(self):
         return {
             "id": str(self.id),
-            "timestamp": str(self.timestamp),
+            "timestamp": self.timestamp.isoformat(),
             "type": self.type.value,
             "subtype": self.subtype.value if self.subtype is not None else None,
-            "agent_id": str(self.agent_id),
+            "agent_id": str(self.agent_id) if self.agent_id else None,
             "description": self.description,
             "location_id": str(self.location_id),
             "witness_ids": [str(witness_id) for witness_id in self.witness_ids],
@@ -127,7 +125,7 @@ class Event(BaseModel):
 
         return cls(
             id=event["id"],
-            type=event["type"],
+            type=EventType(event["type"]),
             subtype=event["subtype"],
             description=event["description"],
             location_id=event["location_id"],
@@ -166,6 +164,7 @@ class EventsManager(BaseModel):
         )
         recent_events = [
             Event(
+                id=event["id"],
                 type=EventType(event["type"]),
                 subtype=event["subtype"],
                 description=event["description"],

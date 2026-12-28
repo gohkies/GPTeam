@@ -4,11 +4,11 @@ from enum import Enum
 from typing import Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+import pytz
+from pydantic import BaseModel
 
 from ..event.base import Event, EventType, MessageEventSubtype
 from ..location.base import Location
-from ..utils.general import deduplicate_list
 from ..world.context import WorldContext
 
 
@@ -22,7 +22,7 @@ class AgentMessage(BaseModel):
     location: Location
     timestamp: datetime
     context: WorldContext
-    event_id: UUID = None
+    event_id: Optional[UUID] = None
     discord_id: Optional[str] = None
 
     def get_event_message(self) -> str:
@@ -57,10 +57,9 @@ class AgentMessage(BaseModel):
 
         if type == MessageEventSubtype.AGENT_TO_AGENT:
             # grab the recipient and content
-            recipient_name, content = agent_input.split(";")
+            recipient_name, content = agent_input.split(";", 1)
 
-            # remove the leading and trailing quotation marks if they exist
-            content = content.strip().strip("'").strip('"')
+            content = content.strip()
 
             if "everyone" in recipient_name:
                 recipient_name = None
@@ -81,7 +80,7 @@ class AgentMessage(BaseModel):
                 location=location,
                 context=context,
                 type=type,
-                timestamp=datetime.now(),
+                timestamp=datetime.now(pytz.utc),
                 sender_name=agent_name,
             )
 
@@ -91,7 +90,7 @@ class AgentMessage(BaseModel):
             location=location,
             context=context,
             type=type,
-            timestamp=datetime.now(),
+            timestamp=datetime.now(pytz.utc),
             sender_name=agent_name,
         )
 
@@ -114,8 +113,10 @@ class AgentMessage(BaseModel):
         )
 
         if event.subtype == MessageEventSubtype.AGENT_TO_AGENT:
-            pattern = r"(?P<sender>[\w\s]+) said to (?P<recipient>[\w\s]+): [\"'](?P<message>.*)[\"']"
-            sender_name, recipient, content = re.findall(pattern, event.description)[0]
+            pattern = r"(?P<sender>.+?) said to (?P<recipient>.+?): [\"'](?P<message>.*)[\"']"
+            sender_name, recipient, content = re.findall(
+                pattern, event.description, re.DOTALL
+            )[0]
 
             if "everyone" in recipient:
                 recipient_name = None
@@ -158,9 +159,9 @@ class AgentMessage(BaseModel):
             )
 
         elif event.subtype == MessageEventSubtype.AGENT_TO_HUMAN:
-            pattern = r"(?P<sender>[\w\s]+) asked the humans: [\"'](?P<message>.*)[\"']"
+            pattern = r"(?P<sender>.+?) asked the humans: [\"'](?P<message>.*)[\"']"
 
-            sender_name, content = re.findall(pattern, event.description)[0]
+            sender_name, content = re.findall(pattern, event.description, re.DOTALL)[0]
 
             return cls(
                 content=content,
@@ -174,11 +175,14 @@ class AgentMessage(BaseModel):
                 discord_id=discord_id,
             )
 
-        sender_name = context.get_agent_full_name(event.agent_id)
+        # a human who wrote in the channel has no agent id
+        sender_name = (
+            context.get_agent_full_name(event.agent_id) if event.agent_id else "Human"
+        )
 
         return cls(
             content=event.description,
-            sender_id=str(event.agent_id),
+            sender_id=event.agent_id,
             sender_name=sender_name,
             location=location,
             context=context,
@@ -212,17 +216,6 @@ class AgentMessage(BaseModel):
             return f"[{self.location.name}] {self.sender_name}: {self.content}"
         else:
             return f"[{self.location.name}] {self.sender_name} to {self.recipient_name}: {self.content}"
-
-
-class LLMMessageResponse(BaseModel):
-    to: str = Field(description="The recipient of the message")
-    content: str = Field(description="The content of the message")
-
-
-def get_latest_messages(messages: list[AgentMessage]) -> list[AgentMessage]:
-    messages.sort(key=lambda x: x.timestamp, reverse=True)
-
-    return deduplicate_list(messages, key=lambda x: str(x.sender_id))
 
 
 async def get_conversation_history(

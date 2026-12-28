@@ -1,8 +1,12 @@
 import json
-from os import name
+import os
 from typing import Optional
 
+from dotenv import load_dotenv
 from pydantic import BaseModel
+
+from src.tools.name import ToolName
+from src.trading.config import TradingConfig
 
 from .general import seed_uuid
 
@@ -20,6 +24,7 @@ class AgentConfig(BaseModel):
     public_bio: str
     directives: list[str]
     initial_plan: dict[str, str]
+    authorized_tools: list[ToolName] = []
 
 
 class WorldConfig(BaseModel):
@@ -28,10 +33,16 @@ class WorldConfig(BaseModel):
     default_location_id: str
     locations: list[LocationConfig]
     agents: list[AgentConfig]
+    # Without it, the world has no trading tools
+    trading: Optional[TradingConfig] = None
+
+
+load_dotenv()
 
 
 def load_config():
-    with open("./config.json", "r") as f:
+    path = os.getenv("WORLD_CONFIG") or "./config.json"
+    with open(path, "r", encoding="utf-8") as f:
         config = json.load(f)
 
     if len(config["locations"]) == 0:
@@ -60,4 +71,5 @@ def load_config():
         default_location_id=default_location_id,
         locations=locations,
         agents=agents,
+        trading=config.get("trading"),
     )

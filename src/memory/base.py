@@ -1,12 +1,12 @@
 import math
-from datetime import datetime, timedelta, tzinfo
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import Optional
 from uuid import UUID, uuid4
 
 import numpy as np
 import pytz
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from ..utils.embeddings import cosine_similarity, get_embedding
 from ..utils.formatting import parse_array
@@ -50,8 +50,7 @@ class SingleMemory(BaseModel):
     def verbose_description(self) -> str:
         return f"{self.description} @ {self.created_at.strftime('%Y-%m-%d %H:%M:%S')}"
 
-    class Config:
-        arbitrary_types_allowed = True
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
     def __init__(
         self,
@@ -62,11 +61,14 @@ class SingleMemory(BaseModel):
         embedding: np.ndarray,
         related_memory_ids: Optional[list[UUID]] = [],
         id: Optional[UUID] = None,
-        created_at: Optional[datetime] = datetime.now(tz=pytz.utc),
+        created_at: Optional[datetime] = None,
         last_accessed: Optional[datetime] = None,
     ):
         if id is None:
             id = uuid4()
+
+        if created_at is None:
+            created_at = datetime.now(tz=pytz.utc)
 
         if isinstance(embedding, str):
             embedding = parse_array(embedding)
@@ -112,14 +114,10 @@ class SingleMemory(BaseModel):
     def update_last_accessed(self):
         self.last_accessed = datetime.now(tz=pytz.utc)
 
-    async def similarity(self, query: str) -> float:
-        query_embedding = await get_embedding(query)
-        return cosine_similarity(self.embedding, query_embedding)
-
-    async def relevance(self, query: str) -> float:
+    def relevance(self, query_embedding: np.ndarray) -> float:
         return (
             IMPORTANCE_WEIGHT * self.importance
-            + SIMILARITY_WEIGHT * (await self.similarity(query))
+            + SIMILARITY_WEIGHT * cosine_similarity(self.embedding, query_embedding)
             + RECENCY_WEIGHT * self.recency
         )
 
@@ -137,8 +135,13 @@ async def get_relevant_memories(
 ) -> list[SingleMemory]:
     """Returns a list of the top k most relevant NON MESSAGE memories, based on the query string"""
 
+    if not memories:
+        return []
+
+    query_embedding = await get_embedding(query)
+
     memories_with_relevance = [
-        RelatedMemory(memory=memory, relevance=await memory.relevance(query))
+        RelatedMemory(memory=memory, relevance=memory.relevance(query_embedding))
         for memory in memories
     ]
 

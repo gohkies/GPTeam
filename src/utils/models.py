@@ -1,64 +1,154 @@
-from enum import Enum
+"""Calls to the chat models, with plain text or schema-validated replies."""
 
-from dotenv import load_dotenv
-from langchain.chat_models import ChatAnthropic, ChatOpenAI
-from langchain.chat_models.base import BaseChatModel
-from langchain.llms import OpenAI
-from langchain.schema import BaseMessage
+from typing import Optional, TypeVar
 
-from .cache import chat_json_cache, json_cache
-from .model_name import ChatModelName
-from .parameters import DEFAULT_FAST_MODEL, DEFAULT_SMART_MODEL
-from .spinner import Spinner
+from pydantic import BaseModel, ValidationError
 
-load_dotenv()
+from .parameters import DEFAULT_FAST_MODEL, DEFAULT_SMART_MODEL, MAX_MODEL_CALLS
+
+T = TypeVar("T", bound=BaseModel)
+
+MAX_OUTPUT_TOKENS = 16000
 
 
-def get_chat_model(name: ChatModelName, **kwargs) -> BaseChatModel:
-    if "model_name" in kwargs:
-        del kwargs["model_name"]
-    if "model" in kwargs:
-        del kwargs["model"]
+class ModelCallLimitReached(Exception):
+    """The run has used all the model calls it is allowed."""
 
-    if name == ChatModelName.TURBO:
-        return ChatOpenAI(model_name=name.value, **kwargs)
-    elif name == ChatModelName.GPT4:
-        return ChatOpenAI(model_name=name.value, **kwargs)
-    elif name == ChatModelName.CLAUDE:
-        return ChatAnthropic(model=name.value, **kwargs)
-    elif name == ChatModelName.CLAUDE_INSTANT:
-        return ChatAnthropic(model=name.value, **kwargs)
-    else:
-        raise ValueError(f"Invalid model name: {name}")
+
+class ModelReplyError(Exception):
+    """The model returned nothing usable (refused, cut off or off-schema)."""
+
+
+class CallCounter:
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.used = 0
+
+    def take(self):
+        if self.limit and self.used >= self.limit:
+            raise ModelCallLimitReached(
+                f"Stopped after {self.used} model calls. Raise MAX_MODEL_CALLS in .env to run for longer."
+            )
+        self.used += 1
+
+
+call_counter = CallCounter(MAX_MODEL_CALLS)
+
+
+class OpenAIBackend:
+    def __init__(self):
+        from openai import AsyncOpenAI
+
+        self.client = AsyncOpenAI()
+
+    async def complete(self, model: str, prompt: str, effort: str) -> str:
+        response = await self.client.responses.create(
+            model=model,
+            input=prompt,
+            reasoning={"effort": effort},
+            max_output_tokens=MAX_OUTPUT_TOKENS,
+        )
+        return response.output_text
+
+    async def parse(
+        self, model: str, prompt: str, schema: type[T], effort: str
+    ) -> Optional[T]:
+        response = await self.client.responses.parse(
+            model=model,
+            input=prompt,
+            text_format=schema,
+            reasoning={"effort": effort},
+            max_output_tokens=MAX_OUTPUT_TOKENS,
+        )
+        return response.output_parsed
+
+
+class AnthropicBackend:
+    # If a safety classifier declines a request, let the API retry it on
+    # another model instead of failing the agent's turn.
+    options = {
+        "max_tokens": MAX_OUTPUT_TOKENS,
+        "betas": ["server-side-fallback-2026-07-01"],
+        "fallbacks": "default",
+    }
+
+    def __init__(self):
+        from anthropic import AsyncAnthropic
+
+        self.client = AsyncAnthropic()
+
+    def _options(self, model: str) -> dict:
+        # Haiku has no server-side fallback
+        if "haiku" in model:
+            return {"max_tokens": MAX_OUTPUT_TOKENS}
+        return self.options
+
+    async def complete(self, model: str, prompt: str, effort: str) -> str:
+        response = await self.client.beta.messages.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            output_config={"effort": effort},
+            **self._options(model),
+        )
+        if response.stop_reason != "end_turn":
+            return ""
+        return "".join(b.text for b in response.content if b.type == "text")
+
+    async def parse(
+        self, model: str, prompt: str, schema: type[T], effort: str
+    ) -> Optional[T]:
+        response = await self.client.beta.messages.parse(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            output_format=schema,
+            output_config={"effort": effort},
+            **self._options(model),
+        )
+        if response.stop_reason != "end_turn":
+            return None
+        return response.parsed_output
+
+
+_backends: dict[str, object] = {}
+
+
+def get_backend(model: str):
+    provider = "anthropic" if model.startswith("claude") else "openai"
+    if provider not in _backends:
+        _backends[provider] = (
+            AnthropicBackend() if provider == "anthropic" else OpenAIBackend()
+        )
+    return _backends[provider]
 
 
 class ChatModel:
-    """Wrapper around the ChatModel class."""
-    defaultModel: BaseChatModel
-    backupModel: BaseChatModel
+    """A chat model. The SDKs already retry network errors and rate limits."""
 
-    def __init__(
-        self,
-        default_model_name: ChatModelName = DEFAULT_SMART_MODEL,
-        backup_model_name: ChatModelName = DEFAULT_FAST_MODEL,
-        **kwargs,
-    ):
-        self.defaultModel = get_chat_model(default_model_name, **kwargs)
-        self.backupModel = get_chat_model(backup_model_name, **kwargs)
+    def __init__(self, model: str = DEFAULT_SMART_MODEL):
+        self.model = model
+        self.effort = "low" if model == DEFAULT_FAST_MODEL else "medium"
 
-    @chat_json_cache(sleep_range=(0, 0))
-    async def get_chat_completion(self, messages: list[BaseMessage], **kwargs) -> str:
-        try:
-            resp = await self.defaultModel.agenerate([messages])
-        except Exception:
-            resp = await self.backupModel.agenerate([messages])
+    async def complete(self, prompt: str) -> str:
+        call_counter.take()
+        text = await get_backend(self.model).complete(self.model, prompt, self.effort)
+        if not text:
+            raise ModelReplyError(f"{self.model} returned no text")
+        return text
 
-        return resp.generations[0][0].text
-
-    def get_chat_completion_sync(self, messages: list[BaseMessage], **kwargs) -> str:
-        try:
-            resp = self.defaultModel.generate([messages])
-        except Exception:
-            resp = self.backupModel.generate([messages])
-
-        return resp.generations[0][0].text
+    async def parse(self, prompt: str, schema: type[T], attempts: int = 2) -> T:
+        """Get a reply that matches the schema."""
+        error: Optional[Exception] = None
+        for _ in range(attempts):
+            call_counter.take()
+            try:
+                parsed = await get_backend(self.model).parse(
+                    self.model, prompt, schema, self.effort
+                )
+            except (ValidationError, ValueError) as e:
+                error = e
+                continue
+            if parsed is not None:
+                return parsed
+        raise ModelReplyError(
+            f"{self.model} returned no usable {schema.__name__}"
+        ) from error

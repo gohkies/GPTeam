@@ -1,10 +1,9 @@
 import random
-import re
+import sys
 import time
-from enum import Enum
 
 import numpy as np
-from colorama import Fore, Style
+from colorama import Style
 
 from .colors import LogColor
 
@@ -28,7 +27,9 @@ def print_to_console(
                 if i < len(words) - 1:
                     print(" ", end="", flush=True)
                 typing_speed = random.uniform(min_typing_speed, max_typing_speed)
-                time.sleep(typing_speed)
+                # the typing effect is only for people watching a terminal
+                if sys.stdout.isatty():
+                    time.sleep(typing_speed)
                 # type faster after each word
                 min_typing_speed = min_typing_speed * 0.97
                 max_typing_speed = max_typing_speed * 0.97
