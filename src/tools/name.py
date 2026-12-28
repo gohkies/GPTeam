@@ -12,6 +12,7 @@ class ToolName(Enum):
     SEARCH_DOCUMENTS = "search-documents"
     WAIT = "wait"
     MARKET_DATA = "market-data"
+    RESEARCH_STOCK = "research-stock"
     PORTFOLIO = "portfolio"
     LIST_PROPOSALS = "list-proposals"
     PROPOSE_TRADE = "propose-trade"

@@ -165,7 +165,8 @@ logs/
 start.sh
 
 database.db
-paper_trading.db
+paper_trading*.db
+STOP_TRADING
 agents/*.txt
 discord_server.out
 discord_server_errors.out

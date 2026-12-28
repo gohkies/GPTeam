@@ -12,6 +12,7 @@ from src.agent.plans import LLMPlanResponse
 from src.agent.react import LLMReactionResponse
 from src.agent.reflection import ReflectionQuestions, ReflectionResponse
 from src.tools.wait import HasHappenedLLMResponse
+from src.trading.research import NewsReading, ResearchVerdict
 from src.utils.models import AnthropicBackend, OpenAIBackend
 
 SCHEMAS = [
@@ -22,6 +23,8 @@ SCHEMAS = [
     ReflectionQuestions,
     ReflectionResponse,
     HasHappenedLLMResponse,
+    NewsReading,
+    ResearchVerdict,
 ]
 
 

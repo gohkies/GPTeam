@@ -15,7 +15,7 @@ REPO = Path(__file__).parent.parent
 workdir = tempfile.mkdtemp(prefix="gpteam-tests-")
 shutil.copy(REPO / "config.json", workdir)
 os.chdir(workdir)
-sys.argv = sys.argv[:1]
+sys.argv = [sys.argv[0], "--simulated"]
 # Set to empty rather than removed, so that a .env file can't fill them in
 for name in (
     "OPENAI_API_KEY",
@@ -27,6 +27,7 @@ for name in (
     "FAST_MODEL",
     "WORLD_CONFIG",
     "MAX_MODEL_CALLS",
+    "SEC_USER_AGENT",
 ):
     os.environ[name] = ""
 os.environ["DATABASE_PROVIDER"] = "sqlite"

@@ -16,8 +16,11 @@ def trading_state():
         return None
     return {
         "feed": broker.feed.description,
+        "market": broker.feed.status().description,
         "portfolio": broker.portfolio(),
         "proposals": broker.proposals(limit=8),
+        "research": broker.research(limit=5),
+        "trades": broker.trades(limit=5),
     }
 
 
@@ -96,7 +99,8 @@ def get_server():
                 {
                     "agents": sorted_agents,
                     "name": world["name"],
-                    "trading": trading_state(),
+                    # Prices can take a moment to arrive
+                    "trading": await asyncio.to_thread(trading_state),
                 }
             )
 

@@ -31,6 +31,7 @@ from .trading import (
     market_data,
     portfolio,
     propose_trade,
+    research_stock,
     review_trade,
 )
 from .wait import wait
@@ -167,12 +168,19 @@ def get_tools(
             CustomTool(
                 name=ToolName.MARKET_DATA.value,
                 func=market_data,
-                description="Current prices and recent moves of everything you can trade. Takes an empty string as input.",
+                description="Whether the market is open, and the price, recent moves and usual swings of everything you can trade. Takes an empty string as input.",
+            ),
+            CustomTool(
+                name=ToolName.RESEARCH_STOCK.value,
+                func=research_stock,
+                description="Have the research team study one stock. Analysts report, one side argues for buying and the other against, and you get a rating of buy, hold or sell, with a stop and a target for a buy. It is slow and costs money, so use market-data first and pick the most promising stock. Input should be the symbol only.",
+                requires_context=True,
+                requires_authorization=True,
             ),
             CustomTool(
                 name=ToolName.PORTFOLIO.value,
                 func=portfolio,
-                description="The team's cash, positions, profit and risk limits. Takes an empty string as input.",
+                description="The team's cash, positions, latest results and risk limits. Takes an empty string as input.",
             ),
             CustomTool(
                 name=ToolName.LIST_PROPOSALS.value,
@@ -182,7 +190,7 @@ def get_tools(
             CustomTool(
                 name=ToolName.PROPOSE_TRADE.value,
                 func=propose_trade,
-                description='Propose a trade for review. Nothing is traded until a colleague approves it. Input should be a json string with the keys "symbol", "side" ("buy" or "sell"), "quantity" (a number of units, not an amount of money) and "reason". Example input: {"symbol": "ABC", "side": "buy", "quantity": 10, "reason": "why this trade, and what would prove it wrong"}',
+                description='Propose a trade for review. Nothing is traded until a colleague approves it. Input should be a json string with the keys "symbol", "side" ("buy" or "sell") and "reason". A buy also needs "stop" (the price to give up at) and "target" (the price to take the profit at). The number of shares is worked out for you: the most that the limits allow for a buy, and the whole position for a sale. Add "quantity" only to trade fewer. Example input: {"symbol": "ABC", "side": "buy", "stop": 95, "target": 112, "reason": "why this trade, and what would prove it wrong"}',
                 args_schema=ProposeTradeInput,
                 requires_context=True,
                 requires_authorization=True,

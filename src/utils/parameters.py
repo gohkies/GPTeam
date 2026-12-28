@@ -11,6 +11,9 @@ load_dotenv()
 
 config = load_config()
 
+if "--simulated" in sys.argv and config.trading:
+    config.trading.prices = "simulated"
+
 
 TIME_SPEED_MULTIPLIER = 1000
 # Memory

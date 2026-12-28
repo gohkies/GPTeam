@@ -35,7 +35,13 @@ async def run_world_async():
             "\n",
         )
 
-        await world.run()
+        try:
+            await world.run()
+        finally:
+            print(
+                "The agents have stopped. Any open positions keep their stops and targets for as long as this program runs."
+            )
+            await world.guard_open_positions()
     except Exception:
         print(traceback.format_exc())
     finally:

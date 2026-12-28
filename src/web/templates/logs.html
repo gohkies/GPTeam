@@ -106,23 +106,42 @@
 
     const PROPOSAL_COLORS = { pending: 'yellow', filled: 'lightgreen', rejected: 'salmon', refused: 'salmon', expired: 'gray' };
 
+    const RATING_COLORS = { buy: 'lightgreen', hold: 'yellow', sell: 'salmon' };
+
     function TradingPanel({ trading }) {
-      const { portfolio, proposals, feed } = trading;
+      const { portfolio, proposals, feed, market, research, trades } = trading;
       return (
         <div className="mx-6 mb-3 p-4 bg-black rounded-md text-sm">
-          <div className="mb-3 font-bold text-yellow-300">{feed}. Paper money only.</div>
+          <div className="mb-3 font-bold text-yellow-300">{feed}. {market}. Paper money only.</div>
           <div className="flex">
-            <div className="w-1/2 pr-6">
+            <div className="w-1/3 pr-6">
               <p className="text-lg font-bold">Account {money(portfolio.value)}</p>
               <p>Profit {signed(portfolio.profit)}, today {(portfolio.day_change_pct * 100).toFixed(2)}%, cash {money(portfolio.cash)}</p>
               <ul className="mt-2">
                 {portfolio.positions.length === 0 && <li>No positions yet</li>}
                 {portfolio.positions.map((p) => (
-                  <li key={p.symbol}><b>{p.symbol}</b> {p.quantity} at {money(p.price)}, profit {signed(p.profit)}</li>
+                  <li key={p.symbol}><b>{p.symbol}</b> {p.quantity} at {money(p.price)}, profit {signed(p.profit)}, stop {money(p.stop)}, target {money(p.target)}</li>
+                ))}
+              </ul>
+              {trades.length > 0 && <p className="mt-3 font-bold">Closed trades</p>}
+              <ul>
+                {trades.map((t) => (
+                  <li key={t.id} title={t.lesson || t.reason}><b>{t.symbol}</b> {t.closed_by}, {signed(t.profit)} ({t.r.toFixed(1)} times the planned loss)</li>
                 ))}
               </ul>
             </div>
-            <div className="w-1/2">
+            <div className="w-1/3 pr-6">
+              <p className="text-lg font-bold">Research</p>
+              <ul className="mt-2">
+                {research.length === 0 && <li>None yet</li>}
+                {research.map((r) => (
+                  <li key={r.id} className="mb-1" title={r.report}>
+                    <b>{r.symbol}</b> <span style={{ color: RATING_COLORS[r.rating] }}>{r.rating}</span> at {money(r.price)}: {r.summary.length > 160 ? r.summary.slice(0, 160) + '…' : r.summary}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="w-1/3">
               <p className="text-lg font-bold">Trade proposals</p>
               <ul className="mt-2">
                 {proposals.length === 0 && <li>None yet</li>}
